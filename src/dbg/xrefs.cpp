@@ -1,5 +1,6 @@
 #include "xrefs.h"
 #include "addrinfo.h"
+#include "database_cb_batcher.h"
 
 struct XREFSINFO : AddrInfo
 {
@@ -40,7 +41,7 @@ struct XrefSerializer : AddrInfoSerializer<XREFSINFO>
             XREF_RECORD record;
             record.addr = duint(json_hex_value(json_object_get(reference, "addr")));
             record.type = XREFTYPE(json_hex_value(json_object_get(reference, "type")));
-            value.type = max(record.type, value.type);
+            value.type = std::max(record.type, value.type);
             value.references.emplace(record.addr, record);
         }
         return true;
@@ -52,6 +53,12 @@ struct Xrefs : AddrInfoHashMap<LockCrossReferences, XREFSINFO, XrefSerializer>
     const char* jsonKey() const override
     {
         return "xrefs";
+    }
+
+protected:
+    bool populateDbOperation(DbOperation & op, const XREFSINFO & value) const override // Xrefs don't have database notifications
+    {
+        return false;
     }
 };
 
@@ -157,7 +164,7 @@ duint XrefAddMulti(const XREF_EDGE* Edges, duint Count)
         auto & info = *addressInfo.info;
         auto & xrefRecord = fromInfo.xrefRecord;
         info.references.emplace(xrefRecord.addr, xrefRecord);
-        info.type = max(info.type, xrefRecord.type);
+        info.type = std::max(info.type, xrefRecord.type);
 
         succeeded++;
     }
@@ -218,10 +225,11 @@ void XrefCacheSave(JSON Root)
 
 void XrefCacheLoad(JSON Root)
 {
+    DbCallbackBatcher batcher(true);
     xrefs.CacheLoad(Root);
 }
 
-void XrefClear()
+void XrefClear(bool Terminating)
 {
-    xrefs.Clear();
+    xrefs.Clear(Terminating);
 }

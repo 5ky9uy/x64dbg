@@ -1,7 +1,13 @@
 #pragma once
 
+#ifndef ZYCORE_STATIC_BUILD
 #define ZYCORE_STATIC_BUILD
+#endif // ZYCORE_STATIC_BUILD
+
+#ifndef ZYDIS_STATIC_BUILD
 #define ZYDIS_STATIC_BUILD
+#endif // ZYDIS_STATIC_BUILD
+
 #include "Zydis/Zydis.h"
 #include <type_traits>
 #include <functional>
@@ -34,6 +40,7 @@ public:
     bool IsFilling() const;
     bool IsUnusual() const;
     bool IsNop() const;
+    bool IsRepeated() const;
     bool IsPushPop() const;
     ZydisMnemonic GetId() const;
     std::string InstructionText(bool replaceRipRelative = true) const;

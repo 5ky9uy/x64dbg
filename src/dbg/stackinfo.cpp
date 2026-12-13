@@ -58,7 +58,7 @@ static void getSymAddrName(duint addr, char(& str)[_Count])
     if(addrinfo.module[0] != '\0')
         _snprintf_s(str, _TRUNCATE, "%s.", addrinfo.module);
     if(addrinfo.label[0] == '\0')
-        _snprintf_s(addrinfo.label, _TRUNCATE, "%p", addr);
+        _snprintf_s(addrinfo.label, _TRUNCATE, "%p", (void*)addr);
     strncat_s(str, addrinfo.label, _TRUNCATE);
 }
 
@@ -129,7 +129,7 @@ bool stackcommentget(duint addr, STACK_COMMENT* comment)
             }
             else
             {
-                _snprintf_s(comment->comment, _TRUNCATE, "%s.%p", module, data);
+                _snprintf_s(comment->comment, _TRUNCATE, "%s.%p", module, (void*)data);
             }
         }
         return true;
@@ -495,7 +495,7 @@ void stackgetcallstack(duint csp, CALLSTACK* callstack)
 
 void stackupdatesettings()
 {
-    ShowSuspectedCallStack = settingboolget("Engine", "ShowSuspectedCallStack");
+    ShowSuspectedCallStack = settingboolget("Engine", "ShowSuspectedCallStack", false);
     std::vector<CALLSTACKENTRY> dummy;
     if(hActiveThread)
         stackgetcallstack(GetContextDataEx(hActiveThread, UE_CSP), dummy, false);

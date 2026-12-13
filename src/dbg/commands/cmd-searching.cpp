@@ -11,6 +11,8 @@
 #include "disasm_helper.h"
 #include "symbolinfo.h"
 
+#include <ObjBase.h>
+
 static int maxFindResults = 5000;
 
 static bool handlePatternArgument(const char* pattern, std::vector<PatternByte> & searchpattern, String* patternshort = nullptr)
@@ -29,10 +31,8 @@ static bool handlePatternArgument(const char* pattern, std::vector<PatternByte> 
             {
                 auto ch = data[i];
                 PatternByte b;
-                b.nibble[0].data = (ch >> 4) & 0xF;
-                b.nibble[0].wildcard = false;
-                b.nibble[1].data = ch & 0xF;
-                b.nibble[1].wildcard = false;
+                b.data = ch;
+                b.mask = 0xFF;
                 searchpattern.push_back(b);
             }
             return true;
@@ -50,18 +50,18 @@ static bool handlePatternArgument(const char* pattern, std::vector<PatternByte> 
                    || patterntransform(StringUtils::Trim(stringformatinline(pattern), "#"), searchpattern)) && !searchpattern.empty();
     if(result && patternshort)
     {
-        const auto maxShortSize = 16;
-        for(size_t i = 0; i < min(searchpattern.size(), maxShortSize); i++)
+        const size_t maxShortSize = 16;
+        for(size_t i = 0; i < std::min(searchpattern.size(), maxShortSize); i++)
         {
-            auto doNibble = [&patternshort](const PatternByte::PatternNibble & n)
+            auto doNibble = [&patternshort](const PatternByte& n, int shift)
             {
-                if(n.wildcard)
-                    *patternshort += "?";
+                if((n.mask >> shift) & 0xf)
+                    *patternshort += "0123456789ABCDEF"[(n.data >> shift) & 0xf];
                 else
-                    *patternshort += "0123456789ABCDEF"[n.data & 0xf];
+                    *patternshort += "?";
             };
-            doNibble(searchpattern[i].nibble[0]);
-            doNibble(searchpattern[i].nibble[1]);
+            doNibble(searchpattern[i], 4);
+            doNibble(searchpattern[i], 0);
         }
         if(searchpattern.size() > maxShortSize)
             *patternshort += "...";
@@ -74,29 +74,19 @@ class SearchTimer
 public:
     SearchTimer()
     {
-        if(!LPFN_GetTickCount64)
-            LPFN_GetTickCount64 = (ULONGLONG(*)())GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "GetTickCount64");
-        if(LPFN_GetTickCount64)
-            ticks = LPFN_GetTickCount64();
-        else
-            ticks = GetTickCount();
+        ticks = GetTickCount64();
     }
     void StopTimer()
     {
-        if(LPFN_GetTickCount64)
-            ticks = LPFN_GetTickCount64() - ticks;
-        else
-            ticks = GetTickCount() - ticks;
+        ticks = GetTickCount64() - ticks;
     }
     DWORD GetTicks()
     {
-        return ticks;
+        return (DWORD)ticks;
     }
 private:
     ULONGLONG ticks;
-    static ULONGLONG(*LPFN_GetTickCount64)();
 };
-ULONGLONG(*SearchTimer::LPFN_GetTickCount64)() = nullptr;
 
 bool cbInstrFind(int argc, char* argv[])
 {
@@ -217,8 +207,8 @@ bool cbInstrFindAll(int argc, char* argv[])
             break;
         i += foundoffset + 1;
         result = addr + i - 1;
-        char msg[deflen] = "";
-        sprintf_s(msg, "%p", result);
+        char msg[GUI_MAX_DISASSEMBLY_SIZE] = "";
+        sprintf_s(msg, "%p", (void*)result);
         GuiReferenceSetRowCount(refCount + 1);
         GuiReferenceSetCellContent(refCount, 0, msg);
         if(findData)
@@ -325,8 +315,19 @@ bool cbInstrFindAllMem(int argc, char* argv[])
             }
         }
 
-        if(page.address >= addr && (find_size == -1 || page.address + page.size <= addr + find_size))
+        if(
+            (page.address <= addr && addr < page.address + page.size) ||
+            (addr <= page.address && page.address < addr + find_size)
+        )
+        {
+            // One (partially or fully) overlaps the other
             searchPages.push_back(page);
+        }
+        else if(find_size == -1 && addr <= page.address)
+        {
+            // Not overlapping, but past the address
+            searchPages.push_back(page);
+        }
     }
     SHARED_RELEASE();
 
@@ -353,8 +354,13 @@ bool cbInstrFindAllMem(int argc, char* argv[])
     int refCount = 0;
     for(duint result : results)
     {
-        char msg[deflen] = "";
-        sprintf_s(msg, "%p", result);
+        if((result < addr) || ((find_size != -1) && (addr + find_size <= (result + searchpattern.size()))))
+        {
+            continue;
+        }
+
+        char msg[GUI_MAX_DISASSEMBLY_SIZE] = "";
+        sprintf_s(msg, "%p", (void*)result);
         GuiReferenceSetRowCount(refCount + 1);
         GuiReferenceSetCellContent(refCount, 0, msg);
         if(findData)
@@ -401,7 +407,7 @@ static bool cbFindAsm(Zydis* disasm, BASIC_INSTRUCTION_INFO* basicinfo, REFINFO*
     if(found)
     {
         char addrText[20] = "";
-        sprintf_s(addrText, "%p", disasm->Address());
+        sprintf_s(addrText, "%p", (void*)(duint)disasm->Address());
         GuiReferenceSetRowCount(refinfo->refcount + 1);
         GuiReferenceSetCellContent(refinfo->refcount, 0, addrText);
         char disassembly[GUI_MAX_DISASSEMBLY_SIZE] = "";
@@ -530,7 +536,7 @@ static bool cbRefFind(Zydis* disasm, BASIC_INSTRUCTION_INFO* basicinfo, REFINFO*
     if(found)
     {
         char addrText[20] = "";
-        sprintf_s(addrText, "%p", disasm->Address());
+        sprintf_s(addrText, "%p", (void*)(duint)disasm->Address());
         GuiReferenceSetRowCount(refinfo->refcount + 1);
         GuiReferenceSetCellContent(refinfo->refcount, 0, addrText);
         char disassembly[GUI_MAX_DISASSEMBLY_SIZE] = "";
@@ -600,12 +606,12 @@ static bool cbRefStr(Zydis* disasm, BASIC_INSTRUCTION_INFO* basicinfo, REFINFO* 
     auto addRef = [&](duint strAddr)
     {
         char addrText[20] = "";
-        sprintf_s(addrText, "%p", disasm->Address());
+        sprintf_s(addrText, "%p", (void*)(duint)disasm->Address());
         char strAddrText[20] = "";
-        sprintf_s(strAddrText, "%p", strAddr);
+        sprintf_s(strAddrText, "%p", (void*)strAddr);
         GuiReferenceSetRowCount(refinfo->refcount + 1);
         GuiReferenceSetCellContent(refinfo->refcount, 0, addrText);
-        char disassembly[4096] = "";
+        char disassembly[GUI_MAX_DISASSEMBLY_SIZE] = "";
         if(GuiGetDisassembly((duint)disasm->Address(), disassembly))
             GuiReferenceSetCellContent(refinfo->refcount, 1, disassembly);
         else
@@ -647,16 +653,16 @@ static bool cbRefFuncPtr(Zydis* disasm, BASIC_INSTRUCTION_INFO* basicinfo, REFIN
     auto addRef = [&](duint pointer)
     {
         char addrText[20] = "";
-        sprintf_s(addrText, "%p", disasm->Address());
+        sprintf_s(addrText, "%p", (void*)(duint)disasm->Address());
         GuiReferenceSetRowCount(refinfo->refcount + 1);
         GuiReferenceSetCellContent(refinfo->refcount, 0, addrText);
-        char disassembly[4096] = "";
+        char disassembly[GUI_MAX_DISASSEMBLY_SIZE] = "";
         if(GuiGetDisassembly((duint)disasm->Address(), disassembly))
             GuiReferenceSetCellContent(refinfo->refcount, 1, disassembly);
         else
             GuiReferenceSetCellContent(refinfo->refcount, 1, disasm->InstructionText().c_str());
         char label[MAX_LABEL_SIZE];
-        sprintf_s(addrText, "%p", pointer);
+        sprintf_s(addrText, "%p", (void*)pointer);
         memset(label, 0, sizeof(label));
         DbgGetLabelAt(pointer, SEG_DEFAULT, label);
         GuiReferenceSetCellContent(refinfo->refcount, 2, addrText);
@@ -736,6 +742,7 @@ static bool cbModCallFind(Zydis* disasm, BASIC_INSTRUCTION_INFO* basicinfo, REFI
     {
         GuiReferenceInitialize(refinfo->name);
         GuiReferenceAddColumn(2 * sizeof(duint), GuiTranslateText(QT_TRANSLATE_NOOP("DBG", "Address")));
+        GuiReferenceAddColumn(20, GuiTranslateText(QT_TRANSLATE_NOOP("DBG", "Module")));
         GuiReferenceAddColumn(50, GuiTranslateText(QT_TRANSLATE_NOOP("DBG", "Disassembly")));
         GuiReferenceAddColumn(0, GuiTranslateText(QT_TRANSLATE_NOOP("DBG", "Destination")));
         GuiReferenceSetRowCount(0);
@@ -752,7 +759,7 @@ static bool cbModCallFind(Zydis* disasm, BASIC_INSTRUCTION_INFO* basicinfo, REFI
         size = ModSizeFromAddr(base);
     if(!base || !size)
         return false; //__debugbreak
-    if(basicinfo->call) //we are looking for calls
+    if(basicinfo->call || disasm->GetId() == ZYDIS_MNEMONIC_JMP) //we are looking for calls and tail calls
     {
         if(basicinfo->addr && MemIsValidReadPtr(basicinfo->addr, true))
         {
@@ -777,6 +784,7 @@ static bool cbModCallFind(Zydis* disasm, BASIC_INSTRUCTION_INFO* basicinfo, REFI
     switch(disasm->GetId())
     {
     case ZYDIS_MNEMONIC_CALL: //call dword ptr: [&api]
+    case ZYDIS_MNEMONIC_JMP: //jmp dword ptr: [&api]
     case ZYDIS_MNEMONIC_MOV: //mov reg, dword ptr:[&api]
         if(!foundaddr && basicinfo->memory.value)
         {
@@ -788,23 +796,29 @@ static bool cbModCallFind(Zydis* disasm, BASIC_INSTRUCTION_INFO* basicinfo, REFI
             }
         }
         break;
+    default:
+        break;
     }
     if(foundaddr)
     {
         char addrText[20] = "";
-        sprintf_s(addrText, "%p", disasm->Address());
+        char modName[MAX_MODULE_SIZE] = "";
+        ModNameFromAddr(base, modName, true);
+
+        sprintf_s(addrText, "%p", (void*)(duint)disasm->Address());
         GuiReferenceSetRowCount(refinfo->refcount + 1);
         GuiReferenceSetCellContent(refinfo->refcount, 0, addrText);
+        GuiReferenceSetCellContent(refinfo->refcount, 1, modName);
         char disassembly[GUI_MAX_DISASSEMBLY_SIZE] = "";
         if(GuiGetDisassembly((duint)disasm->Address(), disassembly))
         {
-            GuiReferenceSetCellContent(refinfo->refcount, 1, disassembly);
+            GuiReferenceSetCellContent(refinfo->refcount, 2, disassembly);
         }
         else
         {
-            GuiReferenceSetCellContent(refinfo->refcount, 1, disasm->InstructionText().c_str());
+            GuiReferenceSetCellContent(refinfo->refcount, 2, disasm->InstructionText().c_str());
         }
-        GuiReferenceSetCellContent(refinfo->refcount, 2, SymGetSymbolicName(foundaddr).c_str());
+        GuiReferenceSetCellContent(refinfo->refcount, 3, SymGetSymbolicName(foundaddr).c_str());
     }
     return foundaddr != 0;
 }
@@ -987,10 +1001,10 @@ static bool cbGUIDFind(Zydis* disasm, BASIC_INSTRUCTION_INFO* basicinfo, REFINFO
         if(found)
         {
             char addrText[20] = "";
-            sprintf_s(addrText, "%p", disasm->Address());
+            sprintf_s(addrText, "%p", (void*)(duint)disasm->Address());
             GuiReferenceSetRowCount(refinfo->refcount + 1);
             GuiReferenceSetCellContent(refinfo->refcount, 0, addrText);
-            char disassembly[4096] = "";
+            char disassembly[GUI_MAX_DISASSEMBLY_SIZE] = "";
             if(GuiGetDisassembly((duint)disasm->Address(), disassembly))
                 GuiReferenceSetCellContent(refinfo->refcount, 1, disassembly);
             else

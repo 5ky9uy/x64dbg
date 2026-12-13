@@ -166,7 +166,7 @@ typedef enum
 // An instance of this structure represents a reference to a breakpoint.
 // Use DbgFunctions()->BpRefXxx() list/create references.
 // Use DbgFunctions()->BpXxx() to manipulate breakpoints with the references.
-typedef struct
+struct BP_REF
 {
     BPXTYPE type;
     duint module;
@@ -184,11 +184,13 @@ typedef struct
     void GetField(BP_FIELD field, T & value)
     {
         duint n = 0;
-        getField(field, n);
+        GetField(field, n);
         value = (T)n;
     }
 #endif // __cplusplus
-} BP_REF;
+};
+
+typedef struct BP_REF BP_REF;
 
 typedef void(*CBSTRING)(const char* str, void* userdata);
 
@@ -225,6 +227,7 @@ typedef struct DBGFUNCTIONS_
     bool (*SetPageRights)(duint addr, const char* rights);
     bool (*PageRightsToString)(DWORD protect, char* rights);
     bool (*IsProcessElevated)();
+    // With a buffer, cbsize is its capacity on input; it always receives the required size.
     bool (*GetCmdline)(char* cmdline, size_t* cbsize);
     bool (*SetCmdline)(const char* cmdline);
     duint(*FileOffsetToVa)(const char* modname, duint offset);
@@ -281,6 +284,9 @@ typedef struct DBGFUNCTIONS_
     bool (*BpSetFieldNumber)(const BP_REF* ref, BP_FIELD field, duint value);
     bool (*BpGetFieldText)(const BP_REF* ref, BP_FIELD field, CBSTRING callback, void* userdata);
     bool (*BpSetFieldText)(const BP_REF* ref, BP_FIELD field, const char* value);
+    // Escapes argument contents for insertion between double quotes in a debugger command.
+    bool (*CommandEscape)(const char* argument, char* result, size_t resultSize);
+    bool (*ModNameFromHash)(duint hash, char* modname);
 } DBGFUNCTIONS;
 
 #ifdef __cplusplus

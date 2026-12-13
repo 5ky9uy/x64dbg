@@ -1,12 +1,13 @@
 #include "encodemap.h"
 #include <unordered_map>
 #include "addrinfo.h"
+#include "database_cb_batcher.h"
 #include <zydis_wrapper.h>
 
 struct ENCODEMAP : AddrInfo
 {
     duint size;
-    byte* data;
+    uint8_t* data;
 };
 
 std::unordered_map<duint, duint> referenceCount;
@@ -63,7 +64,7 @@ struct EncodeMapSerializer : AddrInfoSerializer<ENCODEMAP>
         if(!StringUtils::FromCompressedHex(json_string_value(dataJson), data))
             return false;
         value.size = data.size();
-        value.data = (byte*)VirtualAlloc(NULL, value.size, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+        value.data = (uint8_t*)VirtualAlloc(NULL, value.size, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
         if(!value.data)
             return false;
         memcpy(value.data, data.data(), data.size());
@@ -78,6 +79,12 @@ struct EncodeMap : AddrInfoHashMap<LockEncodeMaps, ENCODEMAP, EncodeMapSerialize
     {
         return "encodemaps";
     }
+
+protected:
+    bool populateDbOperation(DbOperation & op, const ENCODEMAP & value) const override // Encode maps don't have database notifications
+    {
+        return false;
+    }
 };
 
 static EncodeMap encmaps;
@@ -88,13 +95,13 @@ static bool EncodeMapValidateModuleInfo(duint key, ENCODEMAP & map, duint segsiz
     // version of the module. Adjust the size in this case.
     if(map.size < segsize)
     {
-        byte* newData = (byte*)VirtualAlloc(NULL, segsize, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+        auto newData = (uint8_t*)VirtualAlloc(NULL, segsize, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
         if(newData == NULL) return false;
 
         memcpy(newData, map.data, map.size);
 
-        DecreaseReferenceCount(map.data);
-        VirtualFree(map.data, 0, MEM_RELEASE);
+        if(DecreaseReferenceCount(map.data) == 0)
+            VirtualFree(map.data, 0, MEM_RELEASE);
         encmaps.Delete(key);
 
         map.size = segsize;
@@ -144,7 +151,7 @@ static bool EncodeMapGetorCreate(duint addr, ENCODEMAP & map, duint* baseOut = n
         if(created)
             *created = true;
         map.size = segsize;
-        map.data = (byte*)VirtualAlloc(NULL, segsize, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+        map.data = (uint8_t*)VirtualAlloc(NULL, segsize, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
         if(map.data == NULL) return false;
         IncreaseReferenceCount(map.data);
         encmaps.PrepareValue(map, base, false);
@@ -215,6 +222,8 @@ duint GetEncodeTypeSize(ENCODETYPE type)
         return 16;
     case enc_ymmword:
         return 32;
+    case enc_zmmword:
+        return 64;
     case enc_real4:
         return 4;
     case enc_real8:
@@ -276,15 +285,15 @@ bool EncodeMapSetType(duint addr, duint size, ENCODETYPE type, bool* created)
     if(!EncodeMapGetorCreate(addr, map, &base, created))
         return false;
     auto offset = addr - base;
-    size = min(map.size - offset, size);
+    size = std::min(map.size - offset, size);
     auto datasize = GetEncodeTypeSize(type);
     if(datasize == 1 && !IsCodeType(type))
     {
-        memset(map.data + offset, (byte)type, size);
+        memset(map.data + offset, (uint8_t)type, size);
     }
     else
     {
-        memset(map.data + offset, (byte)enc_middle, size);
+        memset(map.data + offset, (uint8_t)enc_middle, size);
         if(IsCodeType(type) && size > 1)
         {
             Zydis zydis;
@@ -295,7 +304,7 @@ bool EncodeMapSetType(duint addr, duint size, ENCODETYPE type, bool* created)
             duint buffersize = size, bufferoffset = 0, cmdsize;
             for(auto i = offset; i < offset + size;)
             {
-                map.data[i] = (byte)type;
+                map.data[i] = (uint8_t)type;
                 zydis.Disassemble(base + i, buffer() + bufferoffset, int(buffersize - bufferoffset));
                 cmdsize = zydis.Success() ? zydis.Size() : 1;
                 i += cmdsize;
@@ -306,7 +315,7 @@ bool EncodeMapSetType(duint addr, duint size, ENCODETYPE type, bool* created)
         else
         {
             for(auto i = offset; i < offset + size; i += datasize)
-                map.data[i] = (byte)type;
+                map.data[i] = (uint8_t)type;
         }
 
     }
@@ -314,7 +323,7 @@ bool EncodeMapSetType(duint addr, duint size, ENCODETYPE type, bool* created)
     for(auto i = offset + size + 1; i < map.size; i++)
     {
         if(map.data[i] == enc_middle)
-            map.data[i] = (byte)enc_unknown;
+            map.data[i] = (uint8_t)enc_unknown;
         else
             break;
     }
@@ -338,6 +347,8 @@ void EncodeMapDelSegment(duint Start)
 
 void EncodeMapDelRange(duint Start, duint End)
 {
+    if(End < Start)
+        return;
     EncodeMapSetType(Start, End - Start + 1, enc_unknown);
 }
 
@@ -348,14 +359,15 @@ void EncodeMapCacheSave(JSON Root)
 
 void EncodeMapCacheLoad(JSON Root)
 {
+    DbCallbackBatcher batcher(true);
     encmaps.CacheLoad(Root);
 }
 
-void EncodeMapClear()
+void EncodeMapClear(bool Terminating)
 {
     EXCLUSIVE_ACQUIRE(LockEncodeMaps);
     for(auto & encmap : encmaps.GetDataUnsafe())
         EncodeMapReleaseBuffer(encmap.second.data, false);
     EXCLUSIVE_RELEASE();
-    encmaps.Clear();
+    encmaps.Clear(Terminating);
 }

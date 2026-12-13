@@ -7,6 +7,7 @@
 #include "xrefs.h"
 #include "plugin_loader.h"
 #include "loop.h"
+#include "database_cb_batcher.h"
 #include <set>
 #include <map>
 
@@ -27,6 +28,8 @@ void RecursiveAnalysis::Analyse()
 
 void RecursiveAnalysis::SetMarkers()
 {
+    DbCallbackBatcher batcher;
+
     if(mDump)
         for(const auto & function : mFunctions)
             FileHelper::WriteAllText(StringUtils::sprintf("cfgraph_%p.dot", function.second.entryPoint), GraphToDot(function.second));
@@ -74,7 +77,9 @@ void RecursiveAnalysis::SetMarkers()
             }
             else
             {
+#ifndef ALIGN_UP
 #define ALIGN_UP(Address, Align) (((ULONG_PTR)(Address) + (Align) - 1) & ~((Align) - 1))
+#endif // ALIGN_UP
                 auto nextInstr = rangeEnd + disasmLen(rangeEnd);
                 // The next instruction(s) might be padding to align IP, also allow this case to count as consecutive
                 if(nextInstr == node.start || ((node.start & 0xF) == 0 && ALIGN_UP(nextInstr, 16) == node.start))
@@ -551,7 +556,7 @@ void RecursiveAnalysis::dominatorAnalysis(duint entryPoint)
     for(const auto & x : indexToAddress)
     {
         char label[256];
-        sprintf_s(label, "block%p", x.first);
+        sprintf_s(label, "block%p", (void*)x.first);
         LabelSet(x.second, label, false, true);
     }
 }
